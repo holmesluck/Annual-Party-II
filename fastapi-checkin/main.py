@@ -1,8 +1,8 @@
 # main.py
-from fastapi import FastAPI, HTTPException, Query, Form, UploadFile, File
+from fastapi import FastAPI, HTTPException, Query, Form, UploadFile, File, Header
 
 from fastapi.responses import HTMLResponse,RedirectResponse,StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from psycopg_pool import ConnectionPool
 from psycopg.rows import dict_row
 import redis
@@ -19,6 +19,7 @@ from urllib.parse import quote
 load_dotenv()
 
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+RAFFLE_SERVICE_API_KEY = os.getenv("RAFFLE_SERVICE_API_KEY", "")
 
 REGISTRATION_OPEN = True          # 全局开关，可通过 /admin/open|close 修改
 
@@ -71,8 +72,7 @@ class CheckInResponse(BaseModel):
     status: str
     seat_number: Optional[str] = None
     table_number: Optional[str] = None
-    verify_hash_code: Optional[str] = None
-    lottery_code: Optional[int] = None
+    lottery_code: Optional[str] = None
 
 # ==========================  唯一签到接口  ==========================
 @app.post("/api/checkin", response_model=CheckInResponse)
@@ -92,14 +92,13 @@ def check_in(
                 status="already_signed",
                 seat_number=cached.get("seat"),
                 table_number=cached.get("table"),
-                verify_hash_code=cached.get("vcode") or "",
-                lottery_code=int(cached.get("lottery_code"))
+                lottery_code=code
             )
 
     # 2. 数据库
     with pg_pool.connection() as conn:
         row = conn.execute(
-            "SELECT lottery_code, seat_number, table_number, is_signed, verify_hash_code "
+            "SELECT seat_number, table_number, is_signed "
             "FROM attendees WHERE reg_code = %s",
             (code,)
         ).fetchone()
@@ -114,16 +113,14 @@ def check_in(
                 "seat": row["seat_number"],
                 "table": row["table_number"],
                 "signed": "1",
-                "vcode": row["verify_hash_code"] or "",
-                "lottery_code": row["lottery_code"]
+                "lottery_code": code
             })
             r.expire(f"reg:{code}", 3600)
         return CheckInResponse(
             status="already_signed",
             seat_number=row["seat_number"],
             table_number=row["table_number"],
-            verify_hash_code=row["verify_hash_code"],
-            lottery_code=row["lottery_code"]
+            lottery_code=code
         )
 
     # 未签到且正确
@@ -135,8 +132,7 @@ def check_in(
             status="found",
             seat_number=row["seat_number"],
             table_number=row["table_number"],
-            verify_hash_code=row["verify_hash_code"],
-            lottery_code=row["lottery_code"]
+            lottery_code=code
         )
 
     # 真正签到（开关已开）
@@ -151,8 +147,7 @@ def check_in(
                 "seat": row["seat_number"],
                 "table": row["table_number"],
                 "signed": "1",
-                "vcode": row["verify_hash_code"] or "",
-                "lottery_code": row["lottery_code"]
+                "lottery_code": code
             })
             r.expire(f"reg:{code}", 3600)
 
@@ -160,9 +155,28 @@ def check_in(
         status="found",
         seat_number=row["seat_number"],
         table_number=row["table_number"],
-        verify_hash_code=row["verify_hash_code"],
-        lottery_code=row["lottery_code"]
+        lottery_code=code
     )
+
+@app.get("/api/raffle/eligibility/{reg_code}")
+def raffle_eligibility(
+    reg_code: str,
+    x_api_key: Optional[str] = Header(None),
+):
+    if not RAFFLE_SERVICE_API_KEY:
+        raise HTTPException(status_code=503, detail="Raffle eligibility API is not configured")
+    if not x_api_key or not hmac.compare_digest(x_api_key, RAFFLE_SERVICE_API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid API key")
+
+    code = _check_reg_code(reg_code)
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT is_signed FROM attendees WHERE reg_code = %s",
+            (code,)
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Registration code not found")
+    return {"eligible": bool(row["is_signed"])}
 
 # ==========================  管理员面板  ==========================
 LANGUAGE_TOGGLE_SCRIPT = """
@@ -564,7 +578,6 @@ form{margin:0;}
     <input class="pixel-input" type="text" name="reg_code" placeholder="6-digit Reg Code" data-zh="6 位注册码" data-en="6-digit registration code" data-i18n-attribute="placeholder" required>
     <input class="pixel-input" type="text" name="seat_number" placeholder="Seat Number" data-zh="座位号" data-en="Seat number" data-i18n-attribute="placeholder" required>
     <input class="pixel-input" type="text" name="table_number" placeholder="Table Number" data-zh="桌号" data-en="Table number" data-i18n-attribute="placeholder" required>
-    <input class="pixel-input" type="text" name="verify_hash_code" placeholder="4-digit Verify (opt)" data-zh="4 位验证码（可选）" data-en="4-digit verification code (optional)" data-i18n-attribute="placeholder">
     <button class="pixel-btn" data-zh="添加人员" data-en="Add attendee">Add</button>
   </form>
 </div>
@@ -609,7 +622,7 @@ form{margin:0;}
     <input class="pixel-input" type="file" name="file" accept=".csv" required>
     <button class="pixel-btn" data-zh="上传 CSV" data-en="Upload CSV">Upload</button>
   </form>
-  <p style="margin:4px 0 0;font-size:8px;">CSV: reg_code,seat_number,table_number,verify_hash_code</p>
+  <p style="margin:4px 0 0;font-size:8px;">CSV: reg_code,seat_number,table_number</p>
 </div>
 
 <script>
@@ -739,7 +752,7 @@ def admin_query_all(password: str = Form(...)):
         return HTMLResponse("<h1>Access Denied</h1>", status_code=403)
     with pg_pool.connection() as conn:
         rows = conn.execute(
-            "SELECT lottery_code, reg_code, seat_number, table_number, is_signed, verify_hash_code, result, claim_status, special_claim_status "
+            "SELECT lottery_code, reg_code, seat_number, table_number, is_signed, result, special_claim_status "
             "FROM attendees ORDER BY lottery_code"
         ).fetchall()
     return _render_table(rows, "全部人员")
@@ -751,7 +764,7 @@ def admin_query_remaining(password: str = Form(...)):
         return HTMLResponse("<h1>Access Denied</h1>", status_code=403)
     with pg_pool.connection() as conn:
         rows = conn.execute(
-            "SELECT lottery_code, reg_code, seat_number, table_number, is_signed, verify_hash_code, result, claim_status, special_claim_status  "
+            "SELECT lottery_code, reg_code, seat_number, table_number, is_signed, result, special_claim_status  "
             "FROM attendees WHERE is_signed = FALSE ORDER BY lottery_code"
         ).fetchall()
     return _render_table(rows, "剩余未签到人员")
@@ -763,7 +776,7 @@ def admin_query(password: str = Form(...), lottery_code: int = Form(...)):
         return HTMLResponse("<h1>Access Denied</h1>", status_code=403)
     with pg_pool.connection() as conn:
         row = conn.execute(
-            "SELECT lottery_code, reg_code, seat_number, table_number, is_signed, verify_hash_code, result, claim_status, special_claim_status "
+            "SELECT lottery_code, reg_code, seat_number, table_number, is_signed, result, special_claim_status "
             "FROM attendees WHERE lottery_code = %s",
             (lottery_code,)
         ).fetchone()
@@ -795,7 +808,7 @@ def _render_table(rows, title: str) -> str:
             h1{{margin:0;color:#fff9f4;font-size:clamp(24px,4vw,34px);}}
             .back-link{{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid rgba(243,210,142,.35);border-radius:10px;color:#f3d28e;text-decoration:none;}}
             .table-shell{{overflow-x:auto;border:1px solid rgba(255,247,239,.1);border-radius:14px;background:#281a20;}}
-            table{{width:100%;min-width:880px;border-collapse:collapse;text-align:left;}}
+            table{{width:100%;min-width:760px;border-collapse:collapse;text-align:left;}}
             th,td{{padding:13px 15px;border-bottom:1px solid rgba(255,255,255,.08);white-space:nowrap;}}
             th{{background:#38252c;color:#f3d28e;font-size:12px;font-weight:650;}}
             td{{color:#e5dadd;font-size:13px;}}
@@ -819,16 +832,14 @@ def _render_table(rows, title: str) -> str:
                 <th data-zh="桌号" data-en="Table">桌号</th>
                 <th data-zh="座位号" data-en="Seat">座位号</th>
                 <th data-zh="已签到" data-en="Checked in">已签到</th>
-                <th data-zh="4 位验证码" data-en="Verification code">4 位验证码</th>
                 <th data-zh="中奖结果" data-en="Prize result">中奖结果</th>
-                <th data-zh="普通奖项领取状态" data-en="General prize claimed">普通奖项领取状态</th>
                 <th data-zh="特殊奖项领取状态" data-en="Special prize claimed">特殊奖项领取状态</th>
             </tr>
             </thead>
             <tbody>
     """
     if not rows:
-        html += '<tr><td class="empty-state" colspan="9" data-zh="没有找到匹配的记录" data-en="No matching records found">没有找到匹配的记录</td></tr>'
+        html += '<tr><td class="empty-state" colspan="7" data-zh="没有找到匹配的记录" data-en="No matching records found">没有找到匹配的记录</td></tr>'
     for r in rows:
         html += f"""
             <tr>
@@ -837,9 +848,7 @@ def _render_table(rows, title: str) -> str:
                 <td>{r['table_number']}</td>
                 <td>{r['seat_number'] or ''}</td>
                 <td data-bool="{'true' if r['is_signed'] else 'false'}">{'是' if r['is_signed'] else '否'}</td>
-                <td>{r['verify_hash_code'] or ''}</td>
                 <td>{r['result'] or ''}</td>
-                <td data-bool="{'true' if r.get('claim_status') else 'false'}">{'是' if r.get('claim_status') else '否'}</td>
                 <td data-bool="{'true' if r.get('special_claim_status') else 'false'}">{'是' if r.get('special_claim_status') else '否'}</td>
             </tr>
         """
@@ -853,7 +862,7 @@ def admin_winners(password: str = Form(...)):
 
     with pg_pool.connection() as conn:
         rows = conn.execute(
-            "SELECT lottery_code, reg_code, seat_number, table_number, is_signed, verify_hash_code, result, claim_status, special_claim_status "
+            "SELECT lottery_code, reg_code, seat_number, table_number, is_signed, result, special_claim_status "
             "FROM attendees WHERE result IS NOT NULL ORDER BY lottery_code"
         ).fetchall()
 
@@ -888,7 +897,7 @@ def admin_winners(password: str = Form(...)):
             h1{margin:0;color:#fff9f4;font-size:clamp(24px,4vw,34px)}
             .back-link{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid rgba(243,210,142,.35);border-radius:10px;color:#f3d28e;text-decoration:none}
             .table-shell{overflow-x:auto;border:1px solid rgba(255,247,239,.1);border-radius:14px;background:#281a20}
-            table{width:100%;min-width:800px;border-collapse:collapse;text-align:left}
+            table{width:100%;min-width:700px;border-collapse:collapse;text-align:left}
             th,td{padding:13px 15px;border-bottom:1px solid rgba(255,255,255,.08);white-space:nowrap}
             th{background:#38252c;color:#f3d28e;font-size:12px;font-weight:650}
             td{color:#e5dadd;font-size:13px}
@@ -910,9 +919,7 @@ def admin_winners(password: str = Form(...)):
                 <th data-zh="注册码" data-en="Registration code">注册码</th>
                 <th data-zh="桌号" data-en="Table">桌号</th>
                 <th data-zh="已签到" data-en="Checked in">已签到</th>
-                <th data-zh="4 位验证码" data-en="Verification code">4 位验证码</th>
                 <th data-zh="中奖结果" data-en="Prize result">中奖结果</th>
-                <th data-zh="普通奖项领取状态" data-en="General prize claimed">普通奖项领取状态</th>
                 <th data-zh="特殊奖项领取状态" data-en="Special prize claimed">特殊奖项领取状态</th>
             </tr>
             </thead>
@@ -925,9 +932,7 @@ def admin_winners(password: str = Form(...)):
                 <td>{r['reg_code']}</td>
                 <td>{r['table_number'] or ''}</td>
                 <td data-bool="{'true' if r['is_signed'] else 'false'}">{'是' if r['is_signed'] else '否'}</td>
-                <td>{r['verify_hash_code'] or ''}</td>
                 <td>{r['result'] or ''}</td>
-                <td data-bool="{'true' if r.get('claim_status') else 'false'}">{'是' if r.get('claim_status') else '否'}</td>
                 <td data-bool="{'true' if r.get('special_claim_status') else 'false'}">{'是' if r.get('special_claim_status') else '否'}</td>
             </tr>
         """
@@ -939,17 +944,15 @@ def admin_winners(password: str = Form(...)):
 def admin_add(password: str = Form(...),
               reg_code: str = Form(...),
               seat_number: str = Form(...),
-              table_number: str = Form(...),
-              verify_hash_code: str = Form("")):
+              table_number: str = Form(...)):
     if not _is_admin_password(password):
         raise HTTPException(status_code=403, detail="Access Denied")
-    vcode = _check_vcode(verify_hash_code)
     rcode = _check_reg_code(reg_code)
     with pg_pool.connection() as conn:
         cur = conn.execute(
-            "INSERT INTO attendees (reg_code, verify_hash_code, seat_number, table_number, is_signed) "
-            "VALUES (%s, %s, %s, %s, FALSE) RETURNING lottery_code",
-            (rcode, vcode, seat_number, table_number)
+            "INSERT INTO attendees (reg_code, seat_number, table_number, is_signed) "
+            "VALUES (%s, %s, %s, FALSE) RETURNING lottery_code",
+            (rcode, seat_number, table_number)
         )
         new_id = cur.fetchone()["lottery_code"]
         conn.commit()
@@ -964,7 +967,6 @@ def admin_update(
     table_number: str = Form(""),
     is_signed: int = Form(None),  # 先按整数接
     result: str = Form(""),
-    claim_status: bool = Form(None),
     special_claim_status: bool = Form(None)
 ):
 
@@ -985,9 +987,6 @@ def admin_update(
     if result.strip():
         updates.append("result = %s")
         params.append(result.strip())
-    if claim_status is not None:
-        updates.append("claim_status = %s")
-        params.append(bool(claim_status))
     if special_claim_status is not None:
         updates.append("special_claim_status = %s")
         params.append(bool(special_claim_status))
@@ -1046,12 +1045,11 @@ def admin_upload_csv(password: str = Form(...), file: UploadFile = File(...)):
             if not rco:
                 continue
             rcode = _check_reg_code(rco)
-            vcode = _check_vcode(row.get("verify_hash_code", ""))
-            data = {"verify_hash_code": vcode}
+            data = {}
             for k, v in row.items():
-                if k in ("reg_code", "verify_hash_code"):
+                if k in ("reg_code", "verify_hash_code", "general_award", "claim_status"):
                     continue
-                if k == "is_signed":
+                if k in ("is_signed", "special_claim_status"):
                     data[k] = v.strip().lower() in ("true", "1", "yes")
                 else:
                     data[k] = v.strip() if v else None
@@ -1122,17 +1120,19 @@ def _check_reg_code(r: str) -> str:
         raise HTTPException(status_code=400, detail="reg_code must be 6 digits")
     return r
 
-def _check_vcode(v: Optional[str]) -> Optional[str]:
-    if not v or v.strip() == "":
-        return None
-    v = v.strip()
-    if not v.isdigit() or len(v) != 4:
-        raise HTTPException(status_code=400, detail="verify_hash_code must be 4 digits")
-    return v
+# ---------- 抽奖结果 ----------
+def _classify_award_result(result: object) -> tuple[str, Optional[str]]:
+    if result is None or (isinstance(result, str) and not result.strip()):
+        return "pending", None
+    if isinstance(result, bool):
+        return ("won" if result else "not_won"), None
 
-# ---------- 模型 ----------
-class AwardRequest(BaseModel):
-    lottery_code: int = Field(..., coerce=True)   # 允许字符串转整数
+    result_text = str(result).strip()
+    if result_text.lower() in {"false", "0", "no"}:
+        return "not_won", None
+    if result_text.lower() in {"true", "1", "yes"}:
+        return "won", None
+    return "won", result_text
 
 
 @app.post("/api/award/result")
@@ -1140,7 +1140,8 @@ def award_result(req: CheckInRequest):
     code = _check_reg_code(req.reg_code)
     with pg_pool.connection() as conn:
         row = conn.execute(
-            "SELECT result, is_signed FROM attendees WHERE reg_code = %s",
+            "SELECT result, is_signed, special_claim_status "
+            "FROM attendees WHERE reg_code = %s",
             (code,)
         ).fetchone()
     if not row:
@@ -1148,105 +1149,45 @@ def award_result(req: CheckInRequest):
     if not row["is_signed"]:
         raise HTTPException(status_code=403, detail="Please check in before viewing lottery results")
 
-    result = row["result"]
-    if result is None or result == "":
-        status = "pending"
-        prize = None
-    elif isinstance(result, bool):
-        status = "won" if result else "not_won"
-        prize = None
-    else:
-        result_text = str(result).strip()
-        if result_text.lower() in {"false", "0", "no"}:
-            status = "not_won"
-            prize = None
-        elif result_text.lower() in {"true", "1", "yes"}:
-            status = "won"
-            prize = None
-        else:
-            status = "won"
-            prize = result_text
-    return {"status": status, "prize": prize}
-
-
-# ---------- 1. 发「阳光普照」通用奖 ----------
-@app.post("/api/award/sunshine")
-def award_sunshine(req: AwardRequest):
-    """
-    把 general_award 列更新为「阳光普照」
-    """
-    with pg_pool.connection() as conn:
-        cur = conn.execute(
-            "UPDATE attendees SET general_award = '阳光普照' "
-            "WHERE lottery_code = %s RETURNING lottery_code",
-            (req.lottery_code,)
-        )
-        if cur.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Lottery code not found")
-        conn.commit()
-    return {"message": "General award granted", "award": "阳光普照"}
-
-# ---------- 普通领奖 ----------
-@app.post("/api/award/claim", response_model=bool)
-def award_claim(req: AwardRequest) -> bool:
-    """
-    已签到且未领取过普通奖 → 领取成功返回 True
-    如果对应 seat_number == 'ffff'，直接返回 False
-    """
-    with pg_pool.connection() as conn:
-        row = conn.execute(
-            "SELECT seat_number, is_signed, claim_status FROM attendees "
-            "WHERE lottery_code = %s FOR UPDATE",
-            (req.lottery_code,)
-        ).fetchone()
-        if not row:
-            return False
-
-        # 关键：seat_number 为 ffff 立即拒绝
-        if row["seat_number"] == "ffff":
-            return False
-
-        if not row["is_signed"] or row["claim_status"]:
-            return False
-
-        conn.execute(
-            "UPDATE attendees SET claim_status = TRUE "
-            "WHERE lottery_code = %s",
-            (req.lottery_code,)
-        )
-        conn.commit()
-        return True
+    status, prize = _classify_award_result(row["result"])
+    return {
+        "status": status,
+        "prize": prize,
+        "winning_records": 1 if status == "won" else 0,
+        "claimed": bool(row["special_claim_status"]),
+    }
 
 
 # ---------- 特殊领奖 ----------
-@app.post("/api/award/special-claim", response_model=bool)
-def award_special_claim(req: AwardRequest) -> bool:
-    """
-    已签到 && 未领取过特殊奖 && result 非空 → 领取成功返回 True
-    """
+@app.post("/api/award/special-claim")
+def award_special_claim(req: CheckInRequest):
+    """Mark a signed-in winner's prize as claimed."""
+    code = _check_reg_code(req.reg_code)
     with pg_pool.connection() as conn:
         row = conn.execute(
             "SELECT is_signed, special_claim_status, result "
             "FROM attendees "
-            "WHERE lottery_code = %s "
+            "WHERE reg_code = %s "
             "FOR UPDATE",
-            (req.lottery_code,)
+            (code,)
         ).fetchone()
         if not row:
-            return False
-        # 核心：result 为空表示没中奖，直接拒绝
-        if row["result"] is None:
-            return False
-        if not row["is_signed"] or row["special_claim_status"]:
-            return False
+            raise HTTPException(status_code=404, detail="Registration code not found")
+        if not row["is_signed"]:
+            raise HTTPException(status_code=403, detail="Please check in before claiming a prize")
+        status, _ = _classify_award_result(row["result"])
+        if status != "won":
+            raise HTTPException(status_code=409, detail="This registration code has no winning prize")
+        if row["special_claim_status"]:
+            raise HTTPException(status_code=409, detail="Prize already claimed")
 
         conn.execute(
             "UPDATE attendees SET special_claim_status = TRUE "
-            "WHERE lottery_code = %s",
-            (req.lottery_code,)
+            "WHERE reg_code = %s",
+            (code,)
         )
         conn.commit()
-        return True
+        return {"claimed": True}
 
 
 # 新增独立接口文件尾部即可
@@ -1261,9 +1202,7 @@ def admin_v2_query_all(
         table_number: Optional[str] = Form(""),
         seat_number: Optional[str] = Form(""),
         is_signed: Optional[str] = Form(""),
-        verify_hash_code: Optional[str] = Form(""),
         result: Optional[str] = Form(""),
-        claim_status: Optional[str] = Form(""),
         special_claim_status: Optional[str] = Form("")
 ):
     # 把局部变量打包成原 filters 字典
@@ -1273,16 +1212,14 @@ def admin_v2_query_all(
         "table_number": table_number,
         "seat_number": seat_number,
         "is_signed": is_signed,
-        "verify_hash_code": verify_hash_code,
         "result": result,
-        "claim_status": claim_status,
         "special_claim_status": special_claim_status
     }
     if not _is_admin_password(password):
         return HTMLResponse("<h1>Access Denied</h1>", status_code=403)
 
     where, params = _v2_build_filter(filters)
-    sql = (f"SELECT lottery_code, reg_code, seat_number, table_number, is_signed, verify_hash_code, result, claim_status, special_claim_status "
+    sql = (f"SELECT lottery_code, reg_code, seat_number, table_number, is_signed, result, special_claim_status "
            f"FROM attendees {where} ORDER BY lottery_code")
     with pg_pool.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -1302,9 +1239,7 @@ def admin_v2_winners(
         table_number: Optional[str] = Form(""),
         seat_number: Optional[str] = Form(""),
         is_signed: Optional[str] = Form(""),
-        verify_hash_code: Optional[str] = Form(""),
         result: Optional[str] = Form(""),
-        claim_status: Optional[str] = Form(""),
         special_claim_status: Optional[str] = Form("")
 ):
     filters = {
@@ -1313,9 +1248,7 @@ def admin_v2_winners(
         "table_number": table_number,
         "seat_number": seat_number,
         "is_signed": is_signed,
-        "verify_hash_code": verify_hash_code,
         "result": result,
-        "claim_status": claim_status,
         "special_claim_status": special_claim_status
     }
     filters["result"] = "__notnull"  # 强制只查中奖
@@ -1323,7 +1256,7 @@ def admin_v2_winners(
         return HTMLResponse("<h1>Access Denied</h1>", status_code=403)
 
     where, params = _v2_build_filter(filters)
-    sql = (f"SELECT lottery_code, reg_code, seat_number, table_number, is_signed, verify_hash_code, result, claim_status, special_claim_status "
+    sql = (f"SELECT lottery_code, reg_code, seat_number, table_number, is_signed, result, special_claim_status "
            f"FROM attendees {where} ORDER BY lottery_code")
     with pg_pool.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -1345,7 +1278,7 @@ def _v2_build_filter(filters: Dict[str, str]):
         elif val == "__notnull":
             conds.append(f"{col} IS NOT NULL")
         else:
-            if col in {"lottery_code", "is_signed", "claim_status", "special_claim_status"}:
+            if col in {"lottery_code", "is_signed", "special_claim_status"}:
                 conds.append(f"{col} = %s")
                 params.append(val)
             else:
@@ -1362,15 +1295,14 @@ def _v2_csv_response(rows, filename: str):
     buf.write('\ufeff')
     # 2. 写表头
     w = csv.writer(buf)
-    w.writerow(["抽奖码", "注册码", "桌号", "座位号", "已签到", "验证码", "中奖结果", "普通奖领取", "特殊奖领取"])
+    w.writerow(["抽奖码", "注册码", "桌号", "座位号", "已签到", "中奖结果", "特殊奖领取"])
     # 3. 写数据
     for r in rows:
         w.writerow([
             r["lottery_code"], r["reg_code"],
             r["table_number"] or "", r["seat_number"] or "",
             "是" if r["is_signed"] else "否",
-            r["verify_hash_code"] or "", r["result"] or "",
-            "是" if r.get("claim_status") else "否",
+            r["result"] or "",
             "是" if r.get("special_claim_status") else "否"
         ])
     buf.seek(0)
@@ -1391,9 +1323,7 @@ def _v2_render_datatable_front_filter(rows, title: str):
         ("table_number", "桌号", "Table"),
         ("seat_number", "座位号", "Seat"),
         ("is_signed", "已签到", "Checked in"),
-        ("verify_hash_code", "验证码", "Verification code"),
         ("result", "中奖结果", "Prize result"),
-        ("claim_status", "普通奖领取", "General prize claimed"),
         ("special_claim_status", "特殊奖领取", "Special prize claimed")
     ]
 
@@ -1403,7 +1333,7 @@ def _v2_render_datatable_front_filter(rows, title: str):
         row = []
         for col, _, _ in cols:
             v = r.get(col, "") or ""
-            if col in {"is_signed", "claim_status", "special_claim_status"}:
+            if col in {"is_signed", "special_claim_status"}:
                 row.append(
                     f'<td data-bool="{"true" if v else "false"}">'
                     f'{"是" if v else "否"}</td>'

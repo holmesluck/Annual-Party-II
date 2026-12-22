@@ -142,26 +142,43 @@
         <div class="dialog-icon" aria-hidden="true">✦</div>
         <p class="eyebrow">{{ t('lotteryResult') }}</p>
         <h2 id="lottery-result-title">{{ t('lotteryResult') }}</h2>
-        <p class="dialog-message" aria-live="polite">
+        <div class="dialog-message" aria-live="polite">
           <span v-if="resultChecking">{{ t('checkingResult') }}</span>
           <span v-else-if="resultError">{{ resultError }}</span>
-          <span v-else-if="lotteryResult?.status === 'won'">
-            {{ t('won') }}<span v-if="lotteryResult.prize">{{ t('prize') }}{{ lotteryResult.prize }}</span>
-          </span>
-          <span v-else-if="lotteryResult?.status === 'not_won'">{{ t('notWon') }}</span>
-          <span v-else-if="lotteryResult?.status === 'pending'">{{ t('resultPending') }}</span>
+          <template v-else-if="lotteryResult">
+            <p class="winning-record-count">
+              <template v-if="language === 'zh'">
+                {{ lotteryResult.winning_records }} 条{{ t('winningRecords') }}
+              </template>
+              <template v-else>
+                {{ t('winningRecords') }}: {{ lotteryResult.winning_records }}
+              </template>
+            </p>
+            <template v-if="lotteryResult.status === 'won'">
+              <p><strong>{{ t('won') }}</strong></p>
+              <p>{{ t('prize') }}{{ lotteryResult.prize || t('prizeNotSpecified') }}</p>
+              <p v-if="lotteryResult.claimed" class="claim-status">
+                {{ claimSuccess ? t('claimSuccess') : t('alreadyClaimed') }}
+              </p>
+              <template v-else>
+                <p>{{ t('claimPrompt') }}</p>
+                <p v-if="claimError" class="claim-error" role="alert">{{ claimError }}</p>
+                <button
+                  class="primary-button claim-button"
+                  :disabled="claimChecking"
+                  @click="confirmPrizeClaim"
+                >
+                  {{ claimChecking ? t('claiming') : t('confirmClaim') }}
+                </button>
+              </template>
+            </template>
+            <p v-else-if="lotteryResult.status === 'not_won'">{{ t('notWon') }}</p>
+            <p v-else-if="lotteryResult.status === 'pending'">{{ t('resultPending') }}</p>
+            <p v-else>{{ t('resultUnavailable') }}</p>
+          </template>
           <span v-else>{{ t('resultUnavailable') }}</span>
-        </p>
+        </div>
         <button class="primary-button dialog-close" @click="lotteryResultDialog = false">{{ t('gotIt') }}</button>
-      </div>
-    </div>
-
-    <div v-if="seatTip" class="modal-overlay" @click.self="seatTip = false">
-      <div class="dialog-card" role="dialog" aria-modal="true">
-        <div class="dialog-icon" aria-hidden="true">✦</div>
-        <h2>{{ t('sunshineTitle') }}</h2>
-        <p class="dialog-message">{{ t('sunshineMessage') }}</p>
-        <button class="primary-button dialog-close" @click="seatTip = false">{{ t('gotIt') }}</button>
       </div>
     </div>
 
@@ -171,8 +188,7 @@
         <p class="eyebrow">{{ t('confirmCheckIn') }}</p>
         <h2>{{ t('confirmDetails') }}</h2>
         <p class="dialog-message">
-          {{ t('confirmTable') }} <strong>{{ preview.table_number }}</strong>.<br>
-          {{ t('confirmCode') }} <strong>{{ verifyCode }}</strong>
+          {{ t('confirmTable') }} <strong>{{ preview.table_number }}</strong>.
         </p>
         <div class="dialog-actions">
           <button class="primary-button" @click="confirmCheck">{{ t('confirmCheckIn') }}</button>
@@ -218,18 +234,23 @@ const messages = {
     footerMessage: '恭候莅临 · 祝您新春愉快',
     lotteryResult: '中奖查询',
     checkingResult: '正在查询中奖状态…',
+    winningRecords: '中奖记录',
     won: '恭喜中奖！',
     prize: '奖项：',
+    prizeNotSpecified: '奖品信息未登记，请咨询现场工作人员。',
+    claimPrompt: '请前往领奖台领取奖品，领取后点击下方按钮确认。',
+    confirmClaim: '确认领奖',
+    claiming: '正在确认领奖…',
+    claimSuccess: '领奖成功，祝您新春愉快。',
+    alreadyClaimed: '该奖项已领取。',
+    claimFailed: '领奖确认失败，请稍后重试或联系现场工作人员。',
     notWon: '很遗憾，您暂未中奖。',
     resultPending: '当前暂无中奖结果，请稍后再查询。',
     resultUnavailable: '中奖状态暂不可用，请稍后再试。',
     gotIt: '知道了',
-    sunshineTitle: '阳光普照奖说明',
-    sunshineMessage: '您无需参与领取阳光普照奖。',
     confirmCheckIn: '确认签到',
     confirmDetails: '确认签到信息',
     confirmTable: '您的桌号是',
-    confirmCode: '请核对验证码后完成签到：',
     goBack: '返回修改',
     invalidRegistration: '请输入正确的 6 位数字注册码。',
     registrationClosed: '签到已关闭，请联系现场工作人员。',
@@ -266,18 +287,23 @@ const messages = {
     footerMessage: 'Wishing you a joyful Lunar New Year',
     lotteryResult: 'Lottery result',
     checkingResult: 'Checking your result…',
+    winningRecords: 'Winning records',
     won: 'Congratulations, you won!',
     prize: 'Prize: ',
+    prizeNotSpecified: 'Prize details are not listed. Please ask the event team.',
+    claimPrompt: 'Please go to the prize podium to collect your prize, then confirm below.',
+    confirmClaim: 'Confirm prize claim',
+    claiming: 'Confirming claim…',
+    claimSuccess: 'Prize claim confirmed. Enjoy the event!',
+    alreadyClaimed: 'This prize has already been claimed.',
+    claimFailed: 'Unable to confirm the claim. Please try again or ask event staff.',
     notWon: 'Sorry, you did not win this time.',
     resultPending: 'The result is not available yet. Please check again later.',
     resultUnavailable: 'The result is temporarily unavailable. Please try again later.',
     gotIt: 'Got it',
-    sunshineTitle: 'Participation gift',
-    sunshineMessage: 'You do not need to claim the participation gift.',
     confirmCheckIn: 'Confirm check-in',
     confirmDetails: 'Confirm your details',
     confirmTable: 'Your assigned table is',
-    confirmCode: 'Please verify this code to complete check-in:',
     goBack: 'Go back',
     invalidRegistration: 'Please enter a valid 6-digit registration code.',
     registrationClosed: 'Check-in is closed. Please contact the event team.',
@@ -317,15 +343,16 @@ const flock = [
   }
 }))
 const preview = ref(null)
-const verifyCode = ref('')
 const confirmDialog = ref(false)
 const finalInfo = ref(null)
 const checking = ref(false)
-const seatTip = ref(false)
 const lotteryResultDialog = ref(false)
 const resultChecking = ref(false)
 const lotteryResult = ref(null)
 const resultError = ref('')
+const claimChecking = ref(false)
+const claimSuccess = ref(false)
+const claimError = ref('')
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || ''
 
 /* -------- 工具：调后端 -------- */
@@ -386,7 +413,6 @@ async function handleCheck() {
         seat_number: res.seat_number
       }
     } else if (res.status === 'found') {
-      verifyCode.value = res.verify_hash_code?.slice(-4) || '0000'
       confirmDialog.value = true
     }
   } catch (e) {
@@ -401,23 +427,10 @@ async function confirmCheck() {
   try {
     const res = await apiCheckIn(code.value)
     if (res.status === 'found' || res.status === 'already_signed') {
-      // 1. 发阳光普照奖（后台自行过滤，前端仅提示）
-      await fetch(`${apiBaseUrl}/api/award/sunshine`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lottery_code: res.lottery_code })
-      })
-
-      // 2. 写最终信息（二维码照常渲染）
       finalInfo.value = {
         table_number: res.table_number,
-        lottery_code: res.lottery_code,
-        seat_number: res.seat_number   // ← 新增，后面也要展示
-      }
-
-      // 3. seat_number 为 ffff 时弹出提示
-      if (res.seat_number === 'ffff') {
-        seatTip.value = true
+        lottery_code: code.value,
+        seat_number: res.seat_number
       }
     }
   } catch (e) {
@@ -436,6 +449,8 @@ async function showLotteryResult() {
   resultChecking.value = true
   lotteryResult.value = null
   resultError.value = ''
+  claimSuccess.value = false
+  claimError.value = ''
 
   try {
     const res = await fetch(`${apiBaseUrl}/api/award/result`, {
@@ -449,6 +464,38 @@ async function showLotteryResult() {
     resultError.value = e.message || t('lotteryQueryError')
   } finally {
     resultChecking.value = false
+  }
+}
+
+async function confirmPrizeClaim() {
+  if (!lotteryResult.value || lotteryResult.value.status !== 'won' || lotteryResult.value.claimed) return
+
+  claimChecking.value = true
+  claimError.value = ''
+  claimSuccess.value = false
+  try {
+    const res = await fetch(`${apiBaseUrl}/api/award/special-claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reg_code: code.value })
+    })
+    if (res.status === 409) {
+      const body = await res.json()
+      if (body.detail === 'Prize already claimed') {
+        lotteryResult.value = { ...lotteryResult.value, claimed: true }
+        return
+      }
+    }
+    if (!res.ok) throw new Error(t('claimFailed'))
+
+    const body = await res.json()
+    if (!body.claimed) throw new Error(t('claimFailed'))
+    lotteryResult.value = { ...lotteryResult.value, claimed: true }
+    claimSuccess.value = true
+  } catch (e) {
+    claimError.value = e.message || t('claimFailed')
+  } finally {
+    claimChecking.value = false
   }
 }
 
@@ -1032,6 +1079,11 @@ onMounted(() => {
   line-height: 1.8;
 }
 
+.dialog-message p { margin: 10px 0; }
+.winning-record-count { color: #fffaf4; font-weight: 700; }
+.claim-status { color: #bce6c2; }
+.claim-error { color: #ffd1ca; }
+.claim-button { width: 100%; margin-top: 8px; }
 .dialog-message strong { color: var(--gold-light); }
 .dialog-close { width: 100%; }
 

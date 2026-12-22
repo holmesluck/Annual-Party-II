@@ -5,9 +5,6 @@ CREATE TABLE IF NOT EXISTS attendees (
     seat_number         VARCHAR(10) NOT NULL,
     table_number        VARCHAR(10) NOT NULL,
     is_signed           BOOLEAN NOT NULL DEFAULT FALSE,
-    verify_hash_code    VARCHAR(64),
     result              TEXT DEFAULT NULL,
-    general_award       TEXT,
-    claim_status        BOOLEAN NOT NULL DEFAULT FALSE,
     special_claim_status BOOLEAN NOT NULL DEFAULT FALSE
 );
